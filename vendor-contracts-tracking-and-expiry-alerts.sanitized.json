@@ -1,0 +1,747 @@
+{
+  "name": "Vendor Contracts – Tracking and Expiry Alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours"
+            }
+          ]
+        }
+      },
+      "id": "fe11beb2-dfc3-44a1-be91-e3905928f8a6",
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c7c9adcd-7ce8-4b5c-85a9-d480c9b52cbd",
+              "name": "folder_id",
+              "value": "YOUR_GOOGLE_DRIVE_FOLDER_ID",
+              "type": "string"
+            },
+            {
+              "id": "17729dd8-a6f8-4433-8d56-d3551032d64a",
+              "name": "sheet_id",
+              "value": "YOUR_GOOGLE_SHEETS_SPREADSHEET_ID",
+              "type": "string"
+            },
+            {
+              "id": "330ebd8e-3826-477f-a524-6cd44e122fc1",
+              "name": "model",
+              "value": "claude-sonnet-5-5",
+              "type": "string"
+            },
+            {
+              "id": "252a10ac-7e14-4884-bcf3-1f5b300f836d",
+              "name": "review_threshold",
+              "value": 0.8,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4e62aac5-fb5a-4566-b87d-8596f2ac0381",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "specifyQuery": "={{ \"'\" + $('Config').first().json.folder_id + \"' in parents and trashed = false\" }}",
+        "queryParameters": {
+          "parameters": [
+            {}
+          ]
+        },
+        "options": {}
+      },
+      "id": "4aa8e442-ba2a-485f-8618-7b01f0274051",
+      "name": "List contract files",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Config').first().json.sheet_id }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Contracts",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "ac17ed7d-d6f4-4a92-b7be-85da907721aa",
+      "name": "Read tracker",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        672,
+        192
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Compare files in the Drive folder with rows already in the tracker.\n// A file is (re)processed when it is new or its content version changed.\nconst files = $('List contract files').first().json.files || [];\nconst rows = $('Read tracker').all().map(i => i.json).filter(r => r.file_id);\nconst known = new Map(rows.map(r => [String(r.file_id), String(r.source_version || '')]));\n\nconst SUPPORTED = new Set(['application/pdf', 'application/vnd.google-apps.document']);\nconst out = [];\nfor (const f of files) {\n  if (f.mimeType === 'application/vnd.google-apps.folder') continue;\n  const version = f.md5Checksum || f.modifiedTime;\n  if (known.get(f.id) === version) continue;\n  out.push({ json: {\n    file_id: f.id,\n    file_name: f.name,\n    mime_type: f.mimeType,\n    file_link: f.webViewLink,\n    source_version: version,\n    supported: SUPPORTED.has(f.mimeType),\n  }});\n}\nreturn out;\n"
+      },
+      "id": "93f900e6-7361-43a3-810a-87a7117d1df6",
+      "name": "Find new or changed files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "21386dbe-449b-4ad6-9328-5edb88e0a789",
+              "leftValue": "={{ $json.supported }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4ef932dc-cd3e-41bb-8aaa-2933cfa9b7f7",
+      "name": "Supported format?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "e3a99f5f-4ef2-4755-bcb0-929d8a9edc41",
+      "name": "Loop over files",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1344,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.mime_type === 'application/vnd.google-apps.document' ? 'https://www.googleapis.com/drive/v3/files/' + $json.file_id + '/export?mimeType=application/pdf' : 'https://www.googleapis.com/drive/v3/files/' + $json.file_id + '?alt=media&supportsAllDrives=true' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "31195199-e53c-4938-86bf-657881023533",
+      "name": "Download file",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1584,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Config').first().json;\nconst SYSTEM = \"You are a contracts analyst extracting metadata from vendor contracts for a finance team. Read the entire document, including order forms, amendments, exhibits and signature pages, and record the results with the record_contract tool.\\n\\nRules:\\n- All dates are YYYY-MM-DD. If a date is not stated and cannot be computed from stated terms, return null. Never guess.\\n- initial_term_end_date is the last day of the initial term (or of the current term if the document is a renewal or amendment that restates it). If the term is defined relative to another date (e.g. \\\"36 months from the Effective Date\\\"), compute it and explain the computation in notes.\\n- If the agreement continues until terminated and has no end date, set is_evergreen to true and initial_term_end_date to null.\\n- auto_renews is true only if the contract renews automatically unless a party gives notice. Put the renewal term length in renewal_term_months.\\n- notice_period_days is the advance notice required to prevent renewal or to terminate at the end of the term. Convert months to days at 30 days per month. Use null if no such notice requirement exists.\\n- If an amendment changes the term, dates or notice period, use the amended values and say so in notes.\\n- term_source_text and notice_source_text are short verbatim excerpts (under 300 characters) of the clauses you relied on.\\n- confidence (0 to 1) reflects how certain you are of the term end date and notice period specifically. Lower it for scanned or illegible pages, conflicting clauses, or computed dates.\\n- internal_owner is the person at our company who signed or is named as the contact, if stated.\";\nconst TOOL = {\n  \"name\": \"record_contract\",\n  \"description\": \"Record the extracted metadata for one vendor contract.\",\n  \"input_schema\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"vendor_name\": {\n        \"type\": [\n          \"string\",\n          \"null\"\n        ]\n      },\n      \"contract_title\": {\n        \"type\": [\n          \"string\",\n          \"null\"\n        ]\n      },\n      \"contract_type\": {\n        \"type\": \"string\",\n        \"enum\": [\n          \"MSA\",\n          \"SOW\",\n          \"Order Form\",\n          \"SaaS Subscription\",\n          \"Services Agreement\",\n          \"License\",\n          \"NDA\",\n          \"Lease\",\n          \"Amendment\",\n          \"Other\"\n        ]\n      },\n      \"effective_date\": {\n        \"type\": [\n          \"string\",\n          \"null\"\n        ],\n        \"description\": \"YYYY-MM-DD\"\n      },\n      \"initial_term_end_date\": {\n        \"type\": [\n          \"string\",\n          \"null\"\n        ],\n        \"description\": \"YYYY-MM-DD\"\n      },\n      \"is_evergreen\": {\n        \"type\": \"boolean\"\n      },\n      \"auto_renews\": {\n        \"type\": \"boolean\"\n      },\n      \"renewal_term_months\": {\n        \"type\": [\n          \"integer\",\n          \"null\"\n        ]\n      },\n      \"notice_period_days\": {\n        \"type\": [\n          \"integer\",\n          \"null\"\n        ]\n      },\n      \"total_contract_value\": {\n        \"type\": [\n          \"number\",\n          \"null\"\n        ]\n      },\n      \"currency\": {\n        \"type\": [\n          \"string\",\n          \"null\"\n        ],\n        \"description\": \"ISO code, e.g. USD\"\n      },\n      \"payment_terms\": {\n        \"type\": [\n          \"string\",\n          \"null\"\n        ]\n      },\n      \"termination_for_convenience\": {\n        \"type\": [\n          \"string\",\n          \"null\"\n        ],\n        \"description\": \"Short summary, or 'None'\"\n      },\n      \"governing_law\": {\n        \"type\": [\n          \"string\",\n          \"null\"\n        ]\n      },\n      \"internal_owner\": {\n        \"type\": [\n          \"string\",\n          \"null\"\n        ]\n      },\n      \"term_source_text\": {\n        \"type\": [\n          \"string\",\n          \"null\"\n        ]\n      },\n      \"notice_source_text\": {\n        \"type\": [\n          \"string\",\n          \"null\"\n        ]\n      },\n      \"confidence\": {\n        \"type\": \"number\",\n        \"minimum\": 0,\n        \"maximum\": 1\n      },\n      \"notes\": {\n        \"type\": [\n          \"string\",\n          \"null\"\n        ]\n      }\n    },\n    \"required\": [\n      \"vendor_name\",\n      \"contract_type\",\n      \"effective_date\",\n      \"initial_term_end_date\",\n      \"is_evergreen\",\n      \"auto_renews\",\n      \"notice_period_days\",\n      \"confidence\"\n    ]\n  }\n};\n\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const meta = $('Loop over files').itemMatching(i).json;\n  let b64;\n  try {\n    const buf = await this.helpers.getBinaryDataBuffer(i, 'data');\n    b64 = buf.toString('base64');\n  } catch (e) {\n    out.push({ json: { meta, request: null, error: 'Download failed: ' + (items[i].json.error?.message || e.message) } });\n    continue;\n  }\n  const request = {\n    model: cfg.model,\n    max_tokens: 2000,\n    system: SYSTEM,\n    tools: [TOOL],\n    tool_choice: { type: 'tool', name: 'record_contract' },\n    messages: [{\n      role: 'user',\n      content: [\n        { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b64 } },\n        { type: 'text', text: `File name: ${meta.file_name}\\nExtract this contract's metadata and record it with record_contract.` },\n      ],\n    }],\n  };\n  out.push({ json: { meta, request } });\n}\nreturn out;\n"
+      },
+      "id": "e289c0d8-f23a-4679-9851-ee767a0fdc3b",
+      "name": "Build Claude request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1808,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.request) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "9fb87b33-24f3-4bbf-80ab-15b3f76f92b8",
+      "name": "Extract with Claude",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2032,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nfunction addDays(iso, n) {\n  const t = new Date(iso + 'T00:00:00Z');\n  t.setUTCDate(t.getUTCDate() + n);\n  return t.toISOString().slice(0, 10);\n}\nfunction addMonths(iso, n) {\n  const [y, m, d] = iso.split('-').map(Number);\n  const t = new Date(Date.UTC(y, m - 1 + n, 1));\n  const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();\n  t.setUTCDate(Math.min(d, last));\n  return t.toISOString().slice(0, 10);\n}\nfunction daysBetween(a, b) {\n  return Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 86400000);\n}\n// Accepts YYYY-MM-DD, M/D/YYYY, or a Google Sheets serial number.\nfunction toISO(v) {\n  if (v === null || v === undefined || v === '') return null;\n  if (typeof v === 'number') return new Date(Date.UTC(1899, 11, 30) + v * 86400000).toISOString().slice(0, 10);\n  const s = String(v).trim();\n  if (/^\\d{4}-\\d{2}-\\d{2}$/.test(s)) return s;\n  const m = s.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})$/);\n  if (m) return `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;\n  return null;\n}\nfunction toBool(v) {\n  return v === true || String(v).trim().toUpperCase() === 'TRUE';\n}\n// Rolls an auto-renewing contract forward to the end of its current term.\nfunction currentTermEnd(initialEnd, autoRenews, renewalMonths, today) {\n  if (!initialEnd) return null;\n  let end = initialEnd;\n  if (autoRenews && renewalMonths > 0) {\n    let guard = 0;\n    while (end < today && guard++ < 600) end = addMonths(end, renewalMonths);\n  }\n  return end;\n}\n\nconst cfg = $('Config').first().json;\nconst today = $today.toFormat('yyyy-MM-dd');\nconst ISO = /^\\d{4}-\\d{2}-\\d{2}$/;\nconst cleanDate = v => (typeof v === 'string' && ISO.test(v) ? v : '');\nconst tf = v => (v ? 'TRUE' : 'FALSE');\nconst s = v => (v === null || v === undefined ? '' : v);\n\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const built = $('Build Claude request').itemMatching(i).json;\n  const meta = built.meta;\n  const res = items[i].json;\n  const base = {\n    file_id: meta.file_id,\n    file_name: meta.file_name,\n    file_link: meta.file_link,\n    mime_type: meta.mime_type,\n    source_version: meta.source_version,\n    processed_at: new Date().toISOString(),\n  };\n\n  const toolUse = (res.content || []).find(c => c.type === 'tool_use');\n  if (!toolUse) {\n    const err = built.error || res.error?.message || (res.error ? JSON.stringify(res.error) : 'No structured output returned');\n    out.push({ json: { ...base, status: 'extraction_failed', needs_review: 'TRUE', notes: String(err).slice(0, 500) } });\n    continue;\n  }\n\n  const d = toolUse.input;\n  const effective = cleanDate(d.effective_date);\n  const initialEnd = cleanDate(d.initial_term_end_date);\n  const renewalMonths = Number.isInteger(d.renewal_term_months) ? d.renewal_term_months : null;\n  const noticeDays = Number.isInteger(d.notice_period_days) ? d.notice_period_days : null;\n  const termEnd = currentTermEnd(initialEnd, !!d.auto_renews, renewalMonths, today) || '';\n  const noticeDeadline = termEnd && noticeDays > 0 ? addDays(termEnd, -noticeDays) : '';\n  const confidence = typeof d.confidence === 'number' ? d.confidence : 0;\n\n  const badDates = (d.initial_term_end_date && !initialEnd) || (d.effective_date && !effective);\n  const needsReview = confidence < Number(cfg.review_threshold) || badDates || (!initialEnd && !d.is_evergreen);\n\n  out.push({ json: {\n    ...base,\n    status: 'extracted',\n    vendor_name: s(d.vendor_name),\n    contract_title: s(d.contract_title),\n    contract_type: s(d.contract_type),\n    effective_date: effective,\n    initial_term_end_date: initialEnd,\n    current_term_end: termEnd,\n    is_evergreen: tf(d.is_evergreen),\n    auto_renews: tf(d.auto_renews),\n    renewal_term_months: s(renewalMonths),\n    notice_period_days: s(noticeDays),\n    notice_deadline: noticeDeadline,\n    total_contract_value: s(d.total_contract_value),\n    currency: s(d.currency),\n    payment_terms: s(d.payment_terms),\n    termination_for_convenience: s(d.termination_for_convenience),\n    governing_law: s(d.governing_law),\n    internal_owner: s(d.internal_owner),\n    confidence: Math.round(confidence * 100) / 100,\n    needs_review: tf(needsReview),\n    term_source_text: s(d.term_source_text),\n    notice_source_text: s(d.notice_source_text),\n    notes: s(d.notes),\n  }});\n}\nreturn out;\n"
+      },
+      "id": "b313aa4f-dbe2-48b4-b248-2995aa67a08a",
+      "name": "Parse extraction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Config').first().json.sheet_id }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Contracts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "file_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "8bfdfa42-3c83-4149-8d83-e8a1f522e58e",
+      "name": "Save to tracker",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2464,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().map(i => ({ json: {\n  file_id: i.json.file_id,\n  file_name: i.json.file_name,\n  file_link: i.json.file_link,\n  mime_type: i.json.mime_type,\n  source_version: i.json.source_version,\n  status: 'unsupported_format',\n  needs_review: 'TRUE',\n  notes: 'Unsupported file type. Save the contract as a PDF or Google Doc in this folder to extract it.',\n  processed_at: new Date().toISOString(),\n}}));\n"
+      },
+      "id": "095e046f-ada1-4c7e-b8cd-f9bd5c679bb4",
+      "name": "Mark unsupported",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Config').first().json.sheet_id }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Contracts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "file_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "1539b2f7-0f31-4c5a-83c1-6e7b27f1837b",
+      "name": "Save unsupported to tracker",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1584,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "05aade28-0029-4630-8ac9-530855dd1f6f",
+      "name": "Every morning 8am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        432,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nfunction addDays(iso, n) {\n  const t = new Date(iso + 'T00:00:00Z');\n  t.setUTCDate(t.getUTCDate() + n);\n  return t.toISOString().slice(0, 10);\n}\nfunction addMonths(iso, n) {\n  const [y, m, d] = iso.split('-').map(Number);\n  const t = new Date(Date.UTC(y, m - 1 + n, 1));\n  const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();\n  t.setUTCDate(Math.min(d, last));\n  return t.toISOString().slice(0, 10);\n}\nfunction daysBetween(a, b) {\n  return Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 86400000);\n}\n// Accepts YYYY-MM-DD, M/D/YYYY, or a Google Sheets serial number.\nfunction toISO(v) {\n  if (v === null || v === undefined || v === '') return null;\n  if (typeof v === 'number') return new Date(Date.UTC(1899, 11, 30) + v * 86400000).toISOString().slice(0, 10);\n  const s = String(v).trim();\n  if (/^\\d{4}-\\d{2}-\\d{2}$/.test(s)) return s;\n  const m = s.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})$/);\n  if (m) return `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;\n  return null;\n}\nfunction toBool(v) {\n  return v === true || String(v).trim().toUpperCase() === 'TRUE';\n}\n// Rolls an auto-renewing contract forward to the end of its current term.\nfunction currentTermEnd(initialEnd, autoRenews, renewalMonths, today) {\n  if (!initialEnd) return null;\n  let end = initialEnd;\n  if (autoRenews && renewalMonths > 0) {\n    let guard = 0;\n    while (end < today && guard++ < 600) end = addMonths(end, renewalMonths);\n  }\n  return end;\n}\n\nconst cfg = $('Config2').first().json;\nconst windowDays = Number(cfg.alert_window_days) || 45;\nconst today = $today.toFormat('yyyy-MM-dd');\n\nconst fmt = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });\nconst esc = t => String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst due = [];\nfor (const item of $input.all()) {\n  const r = item.json;\n  if (!r.file_id) continue;\n\n  // Recompute the current term so auto-renewed contracts roll forward on their own.\n  const initialEnd = toISO(r.initial_term_end_date) || toISO(r.current_term_end);\n  const autoRenews = toBool(r.auto_renews);\n  const renewalMonths = Number(r.renewal_term_months) || 0;\n  const termEnd = currentTermEnd(initialEnd, autoRenews, renewalMonths, today);\n  if (!termEnd || termEnd < today) continue;\n\n  const noticeDays = Number(r.notice_period_days) || 0;\n  const notice = noticeDays > 0 ? addDays(termEnd, -noticeDays) : null;\n  const daysToEnd = daysBetween(today, termEnd);\n  const daysToNotice = notice ? daysBetween(today, notice) : null;\n\n  const noticeActionable = notice && daysToNotice >= 0 && daysToNotice <= windowDays;\n  const endSoon = daysToEnd <= windowDays;\n  if (!noticeActionable && !endSoon) continue;\n\n  // One alert per key date: the notice deadline first, then the term end.\n  const alertKey = noticeActionable ? notice : termEnd;\n  if (toISO(r.alerted_for_date) === alertKey) continue;\n\n  due.push({\n    file_id: r.file_id, file_link: r.file_link,\n    vendor: r.vendor_name || r.file_name, title: r.contract_title,\n    termEnd, daysToEnd, notice, daysToNotice, autoRenews, renewalMonths,\n    owner: r.internal_owner, needsReview: toBool(r.needs_review),\n    alertKey, sortKey: noticeActionable ? notice : termEnd,\n  });\n}\n\nif (!due.length) return [];\ndue.sort((a, b) => a.sortKey.localeCompare(b.sortKey));\n\nconst lines = due.map(c => {\n  const name = c.title ? `${esc(c.vendor)} – ${esc(c.title)}` : esc(c.vendor);\n  const out = [`• *<${c.file_link}|${name}>*`];\n  const renew = c.autoRenews ? `Auto-renews${c.renewalMonths ? ` (${c.renewalMonths} mo)` : ''}` : 'Does not auto-renew';\n  out.push(`   Term ends ${fmt(c.termEnd)} (${c.daysToEnd} days) · ${renew}`);\n  if (c.notice) {\n    out.push(c.daysToNotice >= 0\n      ? `   :warning: Notice deadline ${fmt(c.notice)} (${c.daysToNotice} days)`\n      : `   Notice deadline passed ${fmt(c.notice)}${c.autoRenews ? ' – will auto-renew' : ''}`);\n  }\n  const extra = [];\n  if (c.owner) extra.push(`Owner: ${esc(c.owner)}`);\n  if (c.needsReview) extra.push(':mag: Dates not yet verified');\n  if (extra.length) out.push('   ' + extra.join(' · '));\n  return out.join('\\n');\n});\n\nconst header = `:page_facing_up: *Vendor contracts needing attention* (${due.length})`;\nreturn [{ json: { text: [header, ...lines].join('\\n\\n'), due } }];\n"
+      },
+      "id": "3d242a03-d75f-4514-8053-b4569131f737",
+      "name": "Find due contracts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $('Config2').first().json.slack_channel_id }}",
+          "mode": "id"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {
+          "unfurl_links": false
+        }
+      },
+      "id": "24c31136-1cff-43f1-9b05-9afad8399796",
+      "name": "Post to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1312,
+        560
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const due = $('Find due contracts').first().json.due || [];\nconst now = new Date().toISOString();\nreturn due.map(c => ({ json: { file_id: c.file_id, alerted_for_date: c.alertKey, last_alerted_at: now } }));\n"
+      },
+      "id": "db4fe0d0-4038-48e3-8926-474f46f68644",
+      "name": "Prepare tracker updates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1536,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Config2').first().json.sheet_id }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Contracts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "file_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "ba500a3f-d94f-4f8c-9082-0d15a32e207d",
+      "name": "Mark alerted",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1760,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Config2').first().json.sheet_id }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Contracts",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "cee4651d-e979-4e11-b285-80e38fd0cf7f",
+      "name": "Read tracker1",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        560
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "04a99a5f-d0f0-445f-b9fe-3a3e96bb0e04",
+              "name": "sheet_id",
+              "value": "YOUR_GOOGLE_SHEETS_SPREADSHEET_ID",
+              "type": "string"
+            },
+            {
+              "id": "92feb517-8f6f-45ee-a049-62d94a499b27",
+              "name": "slack_channel_id",
+              "value": "YOUR_SLACK_CHANNEL_ID",
+              "type": "string"
+            },
+            {
+              "id": "c71b90b1-c56d-436a-9e58-10bfb8241822",
+              "name": "alert_window_days",
+              "value": 45,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f3fa8ca3-8947-4637-9b88-2b2b3c8de3c9",
+      "name": "Config2",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        656,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "alerts@example.invalid",
+        "subject": "vendor tracking",
+        "message": "N/A",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1312,
+        768
+      ],
+      "id": "821b0ed4-edbd-43e4-ab36-2bde05a32dce",
+      "name": "Send a message"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Every hour": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "List contract files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List contract files": {
+      "main": [
+        [
+          {
+            "node": "Read tracker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read tracker": {
+      "main": [
+        [
+          {
+            "node": "Find new or changed files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find new or changed files": {
+      "main": [
+        [
+          {
+            "node": "Supported format?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download file": {
+      "main": [
+        [
+          {
+            "node": "Build Claude request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Claude request": {
+      "main": [
+        [
+          {
+            "node": "Extract with Claude",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract with Claude": {
+      "main": [
+        [
+          {
+            "node": "Parse extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse extraction": {
+      "main": [
+        [
+          {
+            "node": "Save to tracker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to tracker": {
+      "main": [
+        [
+          {
+            "node": "Loop over files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark unsupported": {
+      "main": [
+        [
+          {
+            "node": "Save unsupported to tracker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supported format?": {
+      "main": [
+        [
+          {
+            "node": "Loop over files",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark unsupported",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop over files": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Download file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every morning 8am": {
+      "main": [
+        [
+          {
+            "node": "Config2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find due contracts": {
+      "main": [
+        [
+          {
+            "node": "Send a message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to Slack": {
+      "main": [
+        []
+      ]
+    },
+    "Prepare tracker updates": {
+      "main": [
+        [
+          {
+            "node": "Mark alerted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read tracker1": {
+      "main": [
+        [
+          {
+            "node": "Find due contracts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config2": {
+      "main": [
+        [
+          {
+            "node": "Read tracker1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send a message": {
+      "main": [
+        [
+          {
+            "node": "Prepare tracker updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "nodeGroups": [],
+  "tags": []
+}
